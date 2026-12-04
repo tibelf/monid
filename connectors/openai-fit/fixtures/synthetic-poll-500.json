@@ -1,0 +1,33 @@
+{
+    "name": "synthetic-poll-500",
+    "description": "Synthetic transient poll 500 chain for openai.fit /v1/videos: poll throws retriable error rather than settling.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "{{request.url}}"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_500",
+                    "status": "queued"
+                }
+            }
+        },
+        {
+            "req": {
+                "method": "GET",
+                "url": "{{request.origin}}/v1/videos/vid_20261121_500"
+            },
+            "res": {
+                "status": 500,
+                "body": {
+                    "error": {
+                        "message": "temporary upstream error"
+                    }
+                }
+            }
+        }
+    ]
+}

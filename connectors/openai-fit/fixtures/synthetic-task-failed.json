@@ -1,0 +1,36 @@
+{
+    "name": "synthetic-task-failed",
+    "description": "Synthetic terminal-failure chain for openai.fit /v1/videos: submit succeeds, poll returns failed with upstream error payload; engine settles at zero usage.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "{{request.url}}"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_fail",
+                    "status": "queued"
+                }
+            }
+        },
+        {
+            "req": {
+                "method": "GET",
+                "url": "{{request.origin}}/v1/videos/vid_20261121_fail"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_fail",
+                    "status": "failed",
+                    "error": {
+                        "code": "content_policy_violation",
+                        "message": "Reference image rejected by upstream moderation"
+                    }
+                }
+            }
+        }
+    ]
+}

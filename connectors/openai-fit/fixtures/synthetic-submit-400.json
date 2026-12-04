@@ -1,0 +1,21 @@
+{
+    "name": "synthetic-submit-400",
+    "description": "Synthetic submit-rejection chain for openai.fit /v1/videos: HTTP 400 returns as DATA with zero usage.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "{{request.url}}"
+            },
+            "res": {
+                "status": 400,
+                "body": {
+                    "error": {
+                        "code": "invalid_parameter",
+                        "message": "Unsupported field for this model"
+                    }
+                }
+            }
+        }
+    ]
+}

@@ -1,0 +1,51 @@
+{
+    "name": "synthetic-task-succeeded",
+    "description": "Synthetic happy-path chain for openai.fit /v1/videos endpoints: POST submit returns task id, first GET poll returns running, second GET poll returns completed with video_url and token usage.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "{{request.url}}"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_001",
+                    "status": "queued"
+                }
+            }
+        },
+        {
+            "req": {
+                "method": "GET",
+                "url": "{{request.origin}}/v1/videos/vid_20261121_001"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_001",
+                    "status": "in_progress"
+                }
+            }
+        },
+        {
+            "req": {
+                "method": "GET",
+                "url": "{{request.origin}}/v1/videos/vid_20261121_001"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "id": "vid_20261121_001",
+                    "status": "completed",
+                    "video_url": "https://cdn.openai.fit/videos/synthetic-output.mp4",
+                    "seconds": 5,
+                    "usage": {
+                        "completion_tokens": 108000,
+                        "total_tokens": 108000
+                    }
+                }
+            }
+        }
+    ]
+}
