@@ -126,10 +126,11 @@ jobs:
           ln -s "releases/$id" "$base/.current-new-$$"
           mv -Tf "$base/.current-new-$$" "$base/current"
           switched=1
+          /home/claude_user/.deno/bin/deno cache "$release/gateway/server.ts"
           sudo -n systemctl restart monid.service
           sudo -n systemctl is-active --quiet monid.service
           ready=0
-          for attempt in {1..30}; do
+          for attempt in {1..60}; do
             if curl --silent --fail --max-time 2 http://127.0.0.1:8788/healthz -o /dev/null; then
               ready=1
               break
