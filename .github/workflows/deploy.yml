@@ -1,0 +1,159 @@
+name: Build and deploy Monid
+run-name: Monid deploy ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: monid-production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_BASE: /home/claude_user/Github/monid-deploy
+    steps:
+      - name: Check out pushed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Typecheck, test, and precompile bundle
+        run: |
+          deno task check
+          deno test --allow-read --allow-env --allow-write connectors/openai-fit/lifecycle.test.ts gateway/gateway.test.ts
+          deno task compiler:compile
+
+      - name: Configure deployment SSH
+        id: configure_ssh
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.MONID_DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.MONID_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.MONID_DEPLOY_USER }}
+        run: |
+          test -n "$DEPLOY_SSH_KEY"
+          test -n "$DEPLOY_HOST"
+          test -n "$DEPLOY_USER"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/monid-deploy-key"
+          chmod 600 "$RUNNER_TEMP/monid-deploy-key"
+          ssh-keyscan -H "$DEPLOY_HOST" >> "$HOME/.ssh/known_hosts"
+          echo "DEPLOY_REMOTE=$DEPLOY_USER@$DEPLOY_HOST" >> "$GITHUB_ENV"
+          echo "DEPLOY_KEY=$RUNNER_TEMP/monid-deploy-key" >> "$GITHUB_ENV"
+
+      - name: Assemble release
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          mkdir -p deploy
+          cp deno.json deno.lock config.yml deploy/
+          cp -a shared engine connectors gateway scripts .output deploy/
+          printf '%s\n' "$REVISION" > deploy/REVISION
+          test -f deploy/gateway/server.ts
+          test -d deploy/.output
+
+      - name: Upload isolated release
+        env:
+          RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          ssh -i "$DEPLOY_KEY" "$DEPLOY_REMOTE" bash -s -- "$RELEASE_ID" <<'REMOTE'
+          set -euo pipefail
+          id="$1"
+          [[ "$id" =~ ^[0-9a-f-]{40,80}$ ]]
+          base=/home/claude_user/Github/monid-deploy
+          mkdir -p "$base/releases"
+          free_kb="$(df -Pk "$base" | awk 'NR==2 { print $4 }')"
+          ((free_kb >= 512000)) || { echo "Insufficient disk for a staged Monid release" >&2; exit 1; }
+          test ! -e "$base/releases/$id" && test ! -L "$base/releases/$id"
+          test ! -e "$base/releases/$id.incoming" && test ! -L "$base/releases/$id.incoming"
+          mkdir "$base/releases/$id.incoming"
+          REMOTE
+          set -euo pipefail
+          tar -czf - -C deploy . | ssh -i "$DEPLOY_KEY" "$DEPLOY_REMOTE" "tar -xzf - -C '$DEPLOY_BASE/releases/$RELEASE_ID.incoming'"
+          ssh -i "$DEPLOY_KEY" "$DEPLOY_REMOTE" bash -s -- "$RELEASE_ID" "${{ github.sha }}" <<'REMOTE'
+          set -euo pipefail
+          id="$1"; revision="$2"
+          base=/home/claude_user/Github/monid-deploy
+          stage="$base/releases/$id.incoming"
+          test -f "$stage/gateway/server.ts" && test -d "$stage/.output"
+          test "$(cat "$stage/REVISION")" = "$revision"
+          mv "$stage" "$base/releases/$id"
+          REMOTE
+
+      - name: Activate and verify
+        env:
+          RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          REVISION: ${{ github.sha }}
+        run: |
+          ssh -i "$DEPLOY_KEY" "$DEPLOY_REMOTE" bash -s -- "$RELEASE_ID" "$REVISION" <<'REMOTE'
+          set -euo pipefail
+          id="$1"; revision="$2"
+          base=/home/claude_user/Github/monid-deploy
+          cd "$base"
+          exec 9>"$base/.monid-deploy.lock"
+          flock -n 9 || { echo "Another Monid deployment is in progress" >&2; exit 1; }
+          release="$base/releases/$id"
+          test -f "$release/gateway/server.ts" && test -f "$release/REVISION"
+          test "$(cat "$release/REVISION")" = "$revision"
+          test -f "$base/.env"
+          previous="$(readlink current 2>/dev/null || true)"
+          if [[ -n "$previous" ]]; then
+            [[ "$previous" =~ ^releases/[A-Za-z0-9._-]+$ && -d "$base/$previous" ]]
+          fi
+          switched=0; success=0
+          rollback_on_error() {
+            status=$?
+            if ((switched && !success)) && [[ -n "$previous" ]]; then
+              ln -s "$previous" "$base/.current-rollback-$$"
+              mv -Tf "$base/.current-rollback-$$" "$base/current"
+              sudo -n systemctl restart monid.service || true
+              echo "Restored previous release: $previous" >&2
+            fi
+            exit "$status"
+          }
+          trap rollback_on_error EXIT
+          ln -s "releases/$id" "$base/.current-new-$$"
+          mv -Tf "$base/.current-new-$$" "$base/current"
+          switched=1
+          sudo -n systemctl restart monid.service
+          sudo -n systemctl is-active --quiet monid.service
+          ready=0
+          for attempt in {1..30}; do
+            if curl --silent --fail --max-time 2 http://127.0.0.1:8788/healthz -o /dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          ((ready)) || { echo "Monid did not become ready after restart" >&2; exit 1; }
+          success=1
+          mapfile -t releases < <(find "$base/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-)
+          for ((index=2; index<${#releases[@]}; index++)); do
+            rm -rf -- "${releases[index]}"
+          done
+          echo "Activated and verified Monid release $id."
+          REMOTE
+
+      - name: Remove failed inactive release artifact
+        if: always() && (failure() || cancelled()) && steps.configure_ssh.outcome == 'success'
+        run: |
+          ssh -i "$DEPLOY_KEY" "$DEPLOY_REMOTE" bash -s -- "${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" <<'REMOTE'
+          set -euo pipefail
+          id="$1"
+          [[ "$id" =~ ^[0-9a-f-]{40,80}$ ]]
+          base=/home/claude_user/Github/monid-deploy
+          if [[ "$(readlink "$base/current" 2>/dev/null || true)" != "releases/$id" ]]; then
+            rm -rf -- "$base/releases/$id" "$base/releases/$id.incoming" "$base/releases/$id.tar.gz"
+          fi
+          REMOTE
