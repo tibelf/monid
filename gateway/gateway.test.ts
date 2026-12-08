@@ -4,6 +4,10 @@ import {
     recommendVideoEndpoints,
     SEEDANCE_25_LOGICAL_MODEL,
 } from "./video_routing.ts";
+import {
+    GPT_IMAGE_LOGICAL_MODEL,
+    recommendImageEndpoints,
+} from "./image_routing.ts";
 import { createGatewayHandler } from "./server.ts";
 import {
     buildOpenAiFitBillingVars,
@@ -783,4 +787,148 @@ Deno.test("recommend: sabik flat 5.00, gienah mediaRequiresImage, and alioth vid
     });
     assertEquals(withVidVars.video_seconds, 15);
     assertEquals(Number(((evaluateBillingExpr(aliothExpr, withVidVars) ?? 0) * 7.3).toFixed(2)), 12.6);
+});
+
+Deno.test("image recommend: 1K text-to-image picks gpt-image-2 (CNY 0.025); 4K filters out 1K/2K models and picks 2.5-flare (CNY 0.05)", async () => {
+    const bundle = await testBundle();
+
+    const res1k = await recommendImageEndpoints(bundle, {
+        model: GPT_IMAGE_LOGICAL_MODEL,
+        prompt: "a red apple on a wooden table",
+        resolution: "1k",
+        aspect: "1:1",
+    });
+    assertEquals(res1k.candidates.length, 8);
+    assertEquals(
+        res1k.candidates[0].endpoint_id,
+        "openai-fit#v1/images/gpt-image-2",
+    );
+    assertEquals(res1k.candidates[0].estimated_cost, 0.025);
+
+    const res4k = await recommendImageEndpoints(bundle, {
+        model: GPT_IMAGE_LOGICAL_MODEL,
+        prompt: "ultra detailed landscape",
+        resolution: "4k",
+        aspect: "16:9",
+    });
+    assertEquals(res4k.candidates.length, 4);
+    assertEquals(
+        res4k.candidates[0].endpoint_id,
+        "openai-fit#v1/images/gpt-image-2-5-flare",
+    );
+    assertEquals(res4k.candidates[0].estimated_cost, 0.05);
+    assertEquals(
+        (res4k.candidates[0].native_input.body as Record<string, unknown>).size,
+        "3840x2160",
+    );
+});
+
+Deno.test("image recommend: 18 reference images filters out maxImages<=16 models and picks 2.5-flare", async () => {
+    const bundle = await testBundle();
+    const res = await recommendImageEndpoints(bundle, {
+        model: GPT_IMAGE_LOGICAL_MODEL,
+        prompt: "combine all character references",
+        image_list: Array.from(
+            { length: 18 },
+            (_, i) => `https://example.test/ref-${i}.png`,
+        ),
+    });
+    assertEquals(res.candidates.length, 2);
+    assertEquals(
+        res.candidates[0].endpoint_id,
+        "openai-fit#v1/images/gpt-image-2-5-flare",
+    );
+    assertEquals(
+        res.candidates[1].endpoint_id,
+        "openai-fit#v1/images/gpt-image-2-5-sunburst",
+    );
+});
+
+Deno.test("gateway HTTP: /v1/image/recommend -> /v1/endpoints/start (generations & edits) end-to-end", async () => {
+    const bundle = await testBundle();
+    const seenPaths: string[] = [];
+    const mockFetch: typeof globalThis.fetch = async (input) => {
+        const url = typeof input === "string"
+            ? input
+            : input instanceof Request
+            ? input.url
+            : String(input);
+        const parsed = new URL(url);
+        seenPaths.push(parsed.pathname);
+        return new Response(
+            JSON.stringify({
+                created: 1760000000,
+                data: [{ url: "https://cdn.openai.fit/images/out.png" }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+        );
+    };
+
+    const handler = createGatewayHandler(bundle, { fetch: mockFetch });
+
+    // 1. Recommend for 4K
+    const recRes = await handler(
+        new Request("http://localhost/v1/image/recommend", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+                unified_image_input: {
+                    model: "gpt-image",
+                    prompt: "a futuristic city",
+                    resolution: "4k",
+                    aspect: "16:9",
+                },
+            }),
+        }),
+    );
+    assertEquals(recRes.status, 200);
+    const recBody = await recRes.json();
+    assertEquals(
+        recBody.candidates[0].endpoint_id,
+        "openai-fit#v1/images/gpt-image-2-5-flare",
+    );
+
+    // 2. Start text-to-image with unified_image_input -> /v1/images/generations
+    const genRes = await handler(
+        new Request("http://localhost/v1/endpoints/start", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+                endpoint_id: recBody.candidates[0].endpoint_id,
+                unified_image_input: {
+                    model: "gpt-image",
+                    prompt: "a futuristic city",
+                    resolution: "4k",
+                    aspect: "16:9",
+                },
+                credentials: { api_key: "sk-test" },
+            }),
+        }),
+    );
+    assertEquals(genRes.status, 200);
+    const genBody = await genRes.json();
+    assertEquals(genBody.status, "succeeded");
+    assertEquals(genBody.image_urls, ["https://cdn.openai.fit/images/out.png"]);
+
+    // 3. Start image-to-image edit with unified_image_input -> /v1/images/edits
+    const editRes = await handler(
+        new Request("http://localhost/v1/endpoints/start", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+                endpoint_id: recBody.candidates[0].endpoint_id,
+                unified_image_input: {
+                    model: "gpt-image",
+                    prompt: "add neon lights",
+                    image_list: ["https://example.test/base.png"],
+                },
+                credentials: { api_key: "sk-test" },
+            }),
+        }),
+    );
+    assertEquals(editRes.status, 200);
+    const editBody = await editRes.json();
+    assertEquals(editBody.status, "succeeded");
+    assertEquals(editBody.image_urls, ["https://cdn.openai.fit/images/out.png"]);
+    assertEquals(seenPaths, ["/v1/images/generations", "/v1/images/edits"]);
 });

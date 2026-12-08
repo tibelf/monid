@@ -22,9 +22,10 @@ export default defineProvider({
             "first/last frame, and real-human reference support).",
         homepageUrl: "https://openai.fit",
         docsUrl: "https://openai.fit/docs",
-        categories: ["video-generation"],
+        categories: ["video-generation", "image-generation"],
         notes: [
-            "Generation is asynchronous via POST /v1/videos and GET /v1/videos/{task_id}.",
+            "Video generation is asynchronous via POST /v1/videos and GET /v1/videos/{task_id}.",
+            "GPT Image generation and editing are synchronous via POST /v1/images/generations and POST /v1/images/edits.",
             "Failed submissions and failed tasks are refunded in full (zero usage).",
             "Reference media URLs must be publicly reachable http(s) URLs.",
             "Rate cards are denominated in CNY (Chinese Yuan) per openai.fit published pricing.",

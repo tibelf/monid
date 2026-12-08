@@ -1,0 +1,23 @@
+{
+    "name": "synthetic-image-ok",
+    "description": "Synthetic synchronous GPT Image generation response from openai.fit /v1/images/generations.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "{{request.url}}"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "created": 1760000000,
+                    "data": [
+                        {
+                            "url": "https://cdn.openai.fit/images/synthetic-output.png"
+                        }
+                    ]
+                }
+            }
+        }
+    ]
+}

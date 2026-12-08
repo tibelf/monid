@@ -1,0 +1,23 @@
+{
+    "name": "synthetic-image-edit-ok",
+    "description": "Synthetic synchronous GPT Image edit response from openai.fit /v1/images/edits.",
+    "calls": [
+        {
+            "req": {
+                "method": "POST",
+                "url": "https://openai.fit/v1/images/edits"
+            },
+            "res": {
+                "status": 200,
+                "body": {
+                    "created": 1760000001,
+                    "data": [
+                        {
+                            "url": "https://cdn.openai.fit/images/synthetic-edited.png"
+                        }
+                    ]
+                }
+            }
+        }
+    ]
+}

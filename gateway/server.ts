@@ -19,6 +19,12 @@ import {
     type UnifiedVideoInput,
 } from "./video_routing.ts";
 import {
+    findImageVariantRule,
+    recommendImageEndpoints,
+    translateUnifiedImageInput,
+    type UnifiedImageInput,
+} from "./image_routing.ts";
+import {
     DEFAULT_OPENAI_FIT_PRICING_URL,
     DEFAULT_PRICING_SYNC_INTERVAL_SEC,
     OpenAiFitPricingCache,
@@ -35,6 +41,7 @@ interface StartRequest {
     run_id?: string;
     input?: RunInput;
     unified_video_input?: UnifiedVideoInput;
+    unified_image_input?: UnifiedImageInput;
     credentials?: Record<string, string>;
 }
 
@@ -43,12 +50,19 @@ interface PollRequest {
     run_id?: string;
     input?: RunInput;
     unified_video_input?: UnifiedVideoInput;
+    unified_image_input?: UnifiedImageInput;
     state: RunState;
     credentials?: Record<string, string>;
 }
 
 interface RecommendRequest {
     unified_video_input: UnifiedVideoInput;
+    provider?: string;
+    exclude_endpoints?: string[];
+}
+
+interface RecommendImageRequest {
+    unified_image_input: UnifiedImageInput;
     provider?: string;
     exclude_endpoints?: string[];
 }
@@ -93,6 +107,38 @@ function extractVideoUrls(output: unknown): string[] {
     return urls;
 }
 
+function extractImageUrls(output: unknown): string[] {
+    if (!output || typeof output !== "object" || Array.isArray(output)) {
+        return [];
+    }
+    const obj = output as Record<string, unknown>;
+    const urls: string[] = [];
+    const pushIfStr = (v: unknown) => {
+        if (typeof v === "string" && v.trim() !== "" && !urls.includes(v.trim())) {
+            urls.push(v.trim());
+        }
+    };
+    pushIfStr(obj.image_url);
+    pushIfStr(obj.url);
+    if (Array.isArray(obj.data)) {
+        for (const item of obj.data) {
+            if (item && typeof item === "object") {
+                pushIfStr((item as Record<string, unknown>).url);
+            }
+        }
+    }
+    if (Array.isArray(obj.images)) {
+        for (const item of obj.images) {
+            if (typeof item === "string") {
+                pushIfStr(item);
+            } else if (item && typeof item === "object") {
+                pushIfStr((item as Record<string, unknown>).url);
+            }
+        }
+    }
+    return urls;
+}
+
 function makeEngine(
     credentials: Record<string, string> | undefined,
     customFetch?: typeof globalThis.fetch,
@@ -124,12 +170,13 @@ function makeEngine(
 function resolveRunInput(
     endpointId: string,
     rawInput?: RunInput,
-    unified?: UnifiedVideoInput,
+    unifiedVideo?: UnifiedVideoInput,
+    unifiedImage?: UnifiedImageInput,
 ): { ok: true; input: RunInput } | { ok: false; error: string } {
     if (rawInput !== undefined) {
         return { ok: true, input: rawInput };
     }
-    if (unified !== undefined) {
+    if (unifiedVideo !== undefined) {
         const rule = findVariantRule(endpointId);
         if (!rule) {
             return {
@@ -137,13 +184,30 @@ function resolveRunInput(
                 error: `no unified video mapping rule for endpoint ${endpointId}`,
             };
         }
-        const translated = translateUnifiedVideoInput(rule, unified);
+        const translated = translateUnifiedVideoInput(rule, unifiedVideo);
         if (!translated.ok) {
             return { ok: false, error: translated.reason };
         }
         return { ok: true, input: translated.input };
     }
-    return { ok: false, error: "either input or unified_video_input is required" };
+    if (unifiedImage !== undefined) {
+        const rule = findImageVariantRule(endpointId);
+        if (!rule) {
+            return {
+                ok: false,
+                error: `no unified image mapping rule for endpoint ${endpointId}`,
+            };
+        }
+        const translated = translateUnifiedImageInput(rule, unifiedImage);
+        if (!translated.ok) {
+            return { ok: false, error: translated.reason };
+        }
+        return { ok: true, input: translated.input };
+    }
+    return {
+        ok: false,
+        error: "either input, unified_video_input, or unified_image_input is required",
+    };
 }
 
 export function createGatewayHandler(
@@ -294,6 +358,31 @@ export function createGatewayHandler(
             return jsonResponse(res);
         }
 
+        if (req.method === "POST" && path === "/v1/image/recommend") {
+            let payload: RecommendImageRequest;
+            try {
+                payload = await req.json() as RecommendImageRequest;
+            } catch {
+                return jsonResponse({ error: "invalid JSON body" }, 400);
+            }
+            if (!payload.unified_image_input) {
+                return jsonResponse(
+                    { error: "unified_image_input is required" },
+                    400,
+                );
+            }
+            const res = await recommendImageEndpoints(
+                bundle,
+                payload.unified_image_input,
+                {
+                    provider: payload.provider,
+                    excludeEndpoints: payload.exclude_endpoints,
+                    pricingProvider: opts.pricingCache,
+                },
+            );
+            return jsonResponse(res);
+        }
+
         if (req.method === "POST" && path === "/v1/endpoints/start") {
             let payload: StartRequest;
             try {
@@ -311,6 +400,7 @@ export function createGatewayHandler(
                 payload.endpoint_id,
                 payload.input,
                 payload.unified_video_input,
+                payload.unified_image_input,
             );
             if (!resolved.ok) {
                 return jsonResponse({ error: resolved.error }, 400);
@@ -333,12 +423,14 @@ export function createGatewayHandler(
                     });
                 }
                 const videoUrls = extractVideoUrls(result.output);
+                const imageUrls = extractImageUrls(result.output);
                 return jsonResponse({
                     status: result.isProviderError ? "failed" : "succeeded",
                     endpoint_id: payload.endpoint_id,
                     http_status: result.httpStatus,
                     is_provider_error: result.isProviderError,
                     video_urls: videoUrls,
+                    image_urls: imageUrls,
                     output: result.output,
                     usage: result.usage,
                     native_input: resolved.input,
@@ -376,6 +468,7 @@ export function createGatewayHandler(
                 payload.endpoint_id,
                 payload.input,
                 payload.unified_video_input,
+                payload.unified_image_input,
             );
             if (!resolved.ok) {
                 return jsonResponse({ error: resolved.error }, 400);
@@ -406,12 +499,14 @@ export function createGatewayHandler(
                     extractVideoUrls(result.output),
                     payload.credentials,
                 );
+                const imageUrls = extractImageUrls(result.output);
                 return jsonResponse({
                     status: result.isProviderError ? "failed" : "succeeded",
                     endpoint_id: payload.endpoint_id,
                     http_status: result.httpStatus,
                     is_provider_error: result.isProviderError,
                     video_urls: videoUrls,
+                    image_urls: imageUrls,
                     output: result.output,
                     usage: result.usage,
                 });
