@@ -932,3 +932,67 @@ Deno.test("gateway HTTP: /v1/image/recommend -> /v1/endpoints/start (generations
     assertEquals(editBody.image_urls, ["https://cdn.openai.fit/images/out.png"]);
     assertEquals(seenPaths, ["/v1/images/generations", "/v1/images/edits"]);
 });
+
+Deno.test("image recommend: tiered fallback (4k -> 2k -> 1k) reports resolved_resolution and downgraded", async () => {
+    const bundle = await testBundle();
+
+    const r4k169 = await recommendImageEndpoints(bundle, {
+        model: "gpt-image-2.5",
+        prompt: "wide scene",
+        resolution: "4k",
+        aspect: "16:9",
+    });
+    assertEquals(
+        (r4k169.candidates[0].native_input.body as Record<string, unknown>).size,
+        "3840x2160",
+    );
+    assertEquals(r4k169.candidates[0].resolved_resolution, "4k");
+    assertEquals(r4k169.candidates[0].downgraded, undefined);
+
+    const r4k43 = await recommendImageEndpoints(bundle, {
+        model: "gpt-image-2.5",
+        prompt: "classic ratio",
+        resolution: "4k",
+        aspect: "4:3",
+    });
+    assertEquals(
+        (r4k43.candidates[0].native_input.body as Record<string, unknown>).size,
+        "2048x1536",
+    );
+    assertEquals(r4k43.candidates[0].resolved_resolution, "2k");
+    assertEquals(r4k43.candidates[0].downgraded, true);
+
+    const r4k11 = await recommendImageEndpoints(bundle, {
+        model: "gpt-image-2.5",
+        prompt: "square scene",
+        resolution: "4k",
+        aspect: "1:1",
+    });
+    assertEquals(
+        (r4k11.candidates[0].native_input.body as Record<string, unknown>).size,
+        "2048x2048",
+    );
+    assertEquals(r4k11.candidates[0].resolved_resolution, "2k");
+    assertEquals(r4k11.candidates[0].downgraded, true);
+
+    const r2k32 = await recommendImageEndpoints(bundle, {
+        model: "gpt-image-2.5",
+        prompt: "photo ratio",
+        resolution: "2k",
+        aspect: "3:2",
+    });
+    assertEquals(
+        (r2k32.candidates[0].native_input.body as Record<string, unknown>).size,
+        "1536x1024",
+    );
+    assertEquals(r2k32.candidates[0].resolved_resolution, "1k");
+    assertEquals(r2k32.candidates[0].downgraded, true);
+
+    const rBad = await recommendImageEndpoints(bundle, {
+        model: "gpt-image-2.5",
+        prompt: "bad aspect",
+        resolution: "4k",
+        aspect: "21:9",
+    });
+    assertEquals(rBad.candidates.length, 0);
+});

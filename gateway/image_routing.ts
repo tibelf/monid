@@ -198,7 +198,6 @@ const ASPECT_TO_SIZE: Record<
         "3:4": "1536x2048",
     },
     "4k": {
-        "1:1": "3840x2160",
         "16:9": "3840x2160",
         "9:16": "2160x3840",
     },
@@ -232,8 +231,22 @@ function normalizeImageList(refs?: UnifiedImageRef[]): string[] {
 }
 
 export type ImageTranslationResult =
-    | { ok: true; input: RunInput }
+    | {
+        ok: true;
+        input: RunInput;
+        resolvedResolution?: ImageResolutionTier;
+        downgraded?: boolean;
+    }
     | { ok: false; reason: string };
+
+const TIER_FALLBACK_ORDER: Record<
+    ImageResolutionTier,
+    readonly ImageResolutionTier[]
+> = {
+    "4k": ["4k", "2k", "1k"],
+    "2k": ["2k", "1k"],
+    "1k": ["1k"],
+};
 
 export function translateUnifiedImageInput(
     rule: ImageVariantRule,
@@ -277,20 +290,36 @@ export function translateUnifiedImageInput(
 
     let size = (req.size ?? "").trim();
     const aspect = (req.aspect ?? "").trim();
+    let resolvedResolution: ImageResolutionTier | undefined = requestedTier;
+    let downgraded = false;
+
     if (size === "" && aspect !== "") {
         const targetTier: ImageResolutionTier = requestedTier ??
             (rule.supportedTiers.includes("2k") && !rule.supportedTiers.includes("1k")
                 ? "2k"
                 : "1k");
-        const mapped = ASPECT_TO_SIZE[targetTier]?.[aspect] ??
-            ASPECT_TO_SIZE["1k"]?.[aspect];
-        if (!mapped) {
+        let mapped: string | undefined;
+        let matchedTier: ImageResolutionTier | undefined;
+        for (const candidateTier of TIER_FALLBACK_ORDER[targetTier]) {
+            const candidateSize = ASPECT_TO_SIZE[candidateTier]?.[aspect];
+            if (!candidateSize) continue;
+            const tierAllowed = rule.supportedTiers.includes(candidateTier) ||
+                (rule.upstreamModel === "gpt-image-2-codex-MAX" &&
+                    candidateTier === "1k");
+            if (!tierAllowed) continue;
+            mapped = candidateSize;
+            matchedTier = candidateTier;
+            break;
+        }
+        if (!mapped || !matchedTier) {
             return {
                 ok: false,
                 reason: `unsupported aspect ratio ${aspect} for tier ${targetTier}`,
             };
         }
         size = mapped;
+        resolvedResolution = matchedTier;
+        downgraded = requestedTier !== undefined && matchedTier !== requestedTier;
     } else if (size === "" && requestedTier !== undefined) {
         size = requestedTier === "4k"
             ? "3840x2160"
@@ -333,7 +362,12 @@ export function translateUnifiedImageInput(
         body.images = images;
     }
 
-    return { ok: true, input: { body } };
+    return {
+        ok: true,
+        input: { body },
+        ...(resolvedResolution ? { resolvedResolution } : {}),
+        ...(downgraded ? { downgraded } : {}),
+    };
 }
 
 export interface ImageRecommendOptions {
@@ -350,6 +384,8 @@ export interface RecommendedImageCandidate {
     estimated_cost: number;
     currency: string;
     pricing_source: "live" | "static";
+    resolved_resolution?: ImageResolutionTier;
+    downgraded?: boolean;
     native_input: RunInput;
 }
 
@@ -471,6 +507,12 @@ export async function recommendImageEndpoints(
                 estimated_cost: estimatedCost,
                 currency: "CNY",
                 pricing_source: pricingSource,
+                ...(translated.resolvedResolution
+                    ? { resolved_resolution: translated.resolvedResolution }
+                    : {}),
+                ...(translated.downgraded !== undefined
+                    ? { downgraded: translated.downgraded }
+                    : {}),
                 native_input: translated.input,
             });
         } catch (err) {
