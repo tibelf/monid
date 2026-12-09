@@ -196,17 +196,11 @@ const ASPECT_TO_SIZE: Record<
         "9:16": "1152x2048",
         "4:3": "2048x1536",
         "3:4": "1536x2048",
-        "3:2": "2016x1344",
-        "2:3": "1344x2016",
     },
     "4k": {
-        "1:1": "4096x4096",
+        "1:1": "3840x2160",
         "16:9": "3840x2160",
         "9:16": "2160x3840",
-        "4:3": "4096x3072",
-        "3:4": "3072x4096",
-        "3:2": "4096x2730",
-        "2:3": "2730x4096",
     },
 };
 
@@ -288,7 +282,8 @@ export function translateUnifiedImageInput(
             (rule.supportedTiers.includes("2k") && !rule.supportedTiers.includes("1k")
                 ? "2k"
                 : "1k");
-        const mapped = ASPECT_TO_SIZE[targetTier]?.[aspect];
+        const mapped = ASPECT_TO_SIZE[targetTier]?.[aspect] ??
+            ASPECT_TO_SIZE["1k"]?.[aspect];
         if (!mapped) {
             return {
                 ok: false,
